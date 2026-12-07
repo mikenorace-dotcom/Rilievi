@@ -63,6 +63,7 @@
 <main id="vista"></main>
 <input type="file" id="inCamera" accept="image/*" capture="environment">
 <input type="file" id="inGalleria" accept="image/*" multiple>
+<input type="file" id="inImporta" accept="image/*" multiple>
 
 <script>/*!
 
@@ -320,7 +321,7 @@ const QUALITA = {
   STANDARD: { nome: 'Standard (circa 100 KB per foto)', lato: 1100, q: 0.72 },
   ALTA:     { nome: 'Alta (circa 400 KB per foto)', lato: 1600, q: 0.82 }
 };
-const VERSIONE = "1.4";
+const VERSIONE = "1.5";
 
 // ---------- Archivio locale (IndexedDB) ----------
 const DB = (() => {
@@ -413,7 +414,7 @@ function miniatura(canvas) {
 
 // ---------- Navigazione ----------
 let pila = [];
-function scollegaFoto() { $('#inCamera').onchange = null; $('#inGalleria').onchange = null; }
+function scollegaFoto() { $('#inCamera').onchange = null; $('#inGalleria').onchange = null; $('#inImporta').onchange = null; }
 function vai(fn, ...args) { scollegaFoto(); pila.push([fn, args]); fn(...args); window.scrollTo(0, 0); }
 function indietro() { scollegaFoto(); pila.pop(); const [fn, args] = pila[pila.length - 1]; fn(...args); window.scrollTo(0, 0); }
 function intestazione(titolo, conIndietro, azione) {
@@ -524,6 +525,8 @@ async function vistaAudit(id) {
       <div class="t"><div class="muted">${i + 1}. ${dataOra(r.ts)}${r.foto.length > 1 ? ' · ' + r.foto.length + ' foto' : ''}</div>
       <div>${esc(r.evidenza) || '<i class="muted">Evidenza da scrivere</i>'}</div></div></div>`;
   });
+  h += `<button class="btn sec" id="importa">🖼 Importa foto dalla galleria</button>
+    <p class="muted" style="margin-top:0">Crea un rilievo per ogni foto selezionata, in ordine di scatto.</p>`;
   if (a.rilievi.length) {
     h += `<button class="btn sec" id="genera">Genera rapporto Word</button>`;
   }
@@ -533,6 +536,8 @@ async function vistaAudit(id) {
   document.querySelectorAll('.ril').forEach(c => c.onclick = () => vai(vistaRilievo, id, +c.dataset.i));
   $('#nuovoRil').onclick = () => vai(vistaRilievo, id, -1);
   if ($('#genera')) $('#genera').onclick = () => generaRapporto(id);
+  $('#importa').onclick = () => { $('#inImporta').value = ''; $('#inImporta').click(); };
+  $('#inImporta').onchange = e => { const f = Array.from(e.target.files); if (f.length) importaFoto(id, f); };
   $('#elimina').onclick = async () => {
     const msg = a.esportato ? 'Eliminare l\'audit e tutte le foto da questo telefono?'
       : 'Il rapporto non è ancora stato generato. Eliminando l\'audit perdi tutti i rilievi e le foto. Continuare?';
@@ -626,6 +631,62 @@ async function vistaRilievo(auditId, indice) {
   disegna();
 }
 
+// ---------- Importazione di più foto dalla galleria ----------
+// Legge la data di scatto (EXIF DateTimeOriginal) da un JPEG; restituisce un timestamp o null
+async function dataScatto(file) {
+  try {
+    const v = new DataView(await file.slice(0, 256 * 1024).arrayBuffer());
+    if (v.getUint16(0) !== 0xFFD8) return null;
+    let o = 2;
+    while (o + 4 < v.byteLength) {
+      const marker = v.getUint16(o), len = v.getUint16(o + 2);
+      if (marker === 0xFFE1 && v.getUint32(o + 4) === 0x45786966) {
+        const t = o + 10, le = v.getUint16(t) === 0x4949;
+        const u16 = p => v.getUint16(t + p, le), u32 = p => v.getUint32(t + p, le);
+        const cerca = (ifd, tag) => { const n = u16(ifd); for (let i = 0; i < n; i++) { const e = ifd + 2 + i * 12; if (u16(e) === tag) return e; } return -1; };
+        const eExif = cerca(u32(4), 0x8769);
+        const ifdExif = eExif >= 0 ? u32(eExif + 8) : -1;
+        let e = ifdExif >= 0 ? cerca(ifdExif, 0x9003) : -1;
+        if (e < 0) e = cerca(u32(4), 0x0132);
+        if (e < 0) return null;
+        const off = u32(e + 8); let s = '';
+        for (let i = 0; i < 19; i++) s += String.fromCharCode(v.getUint8(t + off + i));
+        const m = s.match(/^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})$/);
+        return m ? new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime() : null;
+      }
+      if ((marker & 0xFF00) !== 0xFF00) break;
+      o += 2 + len;
+    }
+  } catch (e) {}
+  return null;
+}
+
+async function importaFoto(auditId, files) {
+  const box = document.createElement('div'); box.className = 'spinner'; document.body.appendChild(box);
+  let fatti = 0, errori = 0;
+  try {
+    const elenco = [];
+    for (const f of files) elenco.push({ f, ts: (await dataScatto(f)) || f.lastModified || Date.now() });
+    elenco.sort((x, y) => x.ts - y.ts);
+    const nuovi = [];
+    for (const { f, ts } of elenco) {
+      box.textContent = `Importo foto ${fatti + errori + 1} di ${elenco.length}…`;
+      try {
+        const { blob, w, h, canvas } = await ridimensiona(f, 1600, 0.82);
+        const fid = nuovoId();
+        await DB.salvaFoto({ id: fid, auditId, data: await blob.arrayBuffer(), w, h });
+        nuovi.push({ id: nuovoId(), ts, evidenza: '', azione: '', priorita: '', foto: [fid], miniature: [miniatura(canvas)] });
+        fatti++;
+      } catch (e) { errori++; }
+    }
+    const a = await DB.audit(auditId);
+    a.rilievi.push(...nuovi);
+    await DB.salvaAudit(a);
+  } finally { box.remove(); }
+  if (errori) alert(`Importate ${fatti} foto. ${errori} non sono state lette.`);
+  vistaAudit(auditId);
+}
+
 // ---------- Generazione del rapporto ----------
 async function generaRapporto(id) {
   const fine = attesa('Genero il rapporto…');
@@ -633,6 +694,8 @@ async function generaRapporto(id) {
     const a = await DB.audit(id);
     const mod = modello(a.modello);
     if (!mod) { fine(); alert('Prima scegli il modello di rapporto in "Dati".'); return; }
+    const incompleti = a.rilievi.map((r, i) => (!r.evidenza || !r.priorita) ? i + 1 : 0).filter(Boolean);
+    if (incompleti.length && !confirm(`Rilievi senza evidenza o senza priorità: n. ${incompleti.join(', ')}.\nGenerare comunque il rapporto?`)) { fine(); return; }
     if (!a.conclusioni && !confirm('Le conclusioni sono vuote. Generare comunque il rapporto?')) { fine(); return; }
     const qual = QUALITA[(await DB.leggiImp('qualita')) || 'STANDARD'];
     const rilievi = [];

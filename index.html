@@ -150,6 +150,19 @@ function creaGeneratore(JSZip, DOMParserImpl, XMLSerializerImpl) {
     tcPr.insertBefore(shd, rif || null);
   }
 
+  function spaziatura(doc, p, prima, dopo) {
+    let pPr = figli(p, 'pPr')[0];
+    if (!pPr) { pPr = doc.createElementNS(W, 'w:pPr'); p.insertBefore(pPr, p.firstChild); }
+    figli(pPr, 'spacing').forEach(x => pPr.removeChild(x));
+    const sp = doc.createElementNS(W, 'w:spacing');
+    sp.setAttributeNS(W, 'w:before', String(prima));
+    sp.setAttributeNS(W, 'w:after', String(dopo));
+    const seguenti = ['ind', 'contextualSpacing', 'mirrorIndents', 'suppressOverlap', 'jc', 'textDirection', 'textAlignment',
+      'textboxTightWrap', 'outlineLvl', 'divId', 'cnfStyle', 'rPr', 'sectPr', 'pPrChange'];
+    const rif = Array.from(pPr.childNodes).find(n => n.nodeType === 1 && seguenti.includes(n.localName));
+    pPr.insertBefore(sp, rif || null);
+  }
+
   function runFoto(parser, doc, rId, idDoc, cx, cy) {
     const xml =
       `<w:r xmlns:w="${W}"><w:drawing>` +
@@ -236,6 +249,8 @@ function creaGeneratore(JSZip, DOMParserImpl, XMLSerializerImpl) {
         const k = Math.min(FOTO_MAX_L / f.w, maxA / f.h);
         const p = pFoto.cloneNode(true);
         impostaTesto(doc, p, '');
+        // Spazio tra testo e foto, tra le foto e prima della riga "Evasa"
+        spaziatura(doc, p, j === 0 ? 160 : 120, j === ril.foto.length - 1 ? 200 : 0);
         p.appendChild(runFoto(parser, doc, rId, idDoc++, Math.round(f.w * k), Math.round(f.h * k)));
         pFoto.parentNode.insertBefore(p, pFoto);
       });
@@ -305,7 +320,7 @@ const QUALITA = {
   STANDARD: { nome: 'Standard (circa 100 KB per foto)', lato: 1100, q: 0.72 },
   ALTA:     { nome: 'Alta (circa 400 KB per foto)', lato: 1600, q: 0.82 }
 };
-const VERSIONE = "1.3";
+const VERSIONE = "1.4";
 
 // ---------- Archivio locale (IndexedDB) ----------
 const DB = (() => {
